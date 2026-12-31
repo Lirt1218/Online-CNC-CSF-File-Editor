@@ -1,25 +1,8 @@
 import React, { useState, useMemo, useRef, useEffect } from "react";
-import { 
-  Upload, 
-  Download, 
-  Search, 
-  Plus, 
-  Trash2, 
-  Undo2, 
-  Redo2, 
-  FileText, 
-  Globe, 
-  X, 
-  ChevronLeft, 
-  ChevronRight, 
-  Info, 
-  Copy, 
-  Check, 
-  FileCheck,
-  RotateCcw,
-  Sparkles
+import {
+  Upload, Download, Search, Plus, Trash2, Undo2, Redo2, FileText,
+  Globe, X, ChevronLeft, ChevronRight, Info, Copy
 } from "lucide-react";
-import { motion, AnimatePresence } from "motion/react";
 import { 
   parseCsf,
   parseCsfJson,
@@ -162,8 +145,8 @@ export default function App() {
     setFilterModifiedOnly(false);
     setSearchQuery("");
     setCurrentPage(1);
-    setExpandedCategories({});
-    
+    setExpandedCategories(file.labels.length > 0 ? { [getLabelCategory(file.labels[0].name)]: true } : {});
+
     // Reset history stack
     setHistory([file]);
     setHistoryIndex(0);
@@ -343,6 +326,7 @@ export default function App() {
 
 
     setSelectedLabelId(dupLabel.id);
+    setExpandedCategories(prev => ({ ...prev, [getLabelCategory(dupLabel.name)]: true }));
 
     commitToHistory({ ...csfFile, labels: nextLabels });
     triggerNotification("success", t(`Duplicated label as ${dupLabel.name}`, `已克隆复制字条为 ${dupLabel.name}`));
@@ -526,6 +510,11 @@ export default function App() {
     return groups;
   }, [filteredLabels]);
 
+  useEffect(() => {
+    if (!searchQuery.trim()) return;
+    setExpandedCategories(Object.fromEntries(Object.keys(labelsByCategory).map(key => [key, true])));
+  }, [searchQuery, searchIn]);
+
   // Sort category keys alphabetically but keep OTHER at bottom
   const sortedCategories = useMemo(() => {
     const categories = Object.keys(labelsByCategory);
@@ -636,871 +625,308 @@ export default function App() {
     };
   }, [csfFile, filteredLabels, selectedLabelId, currentPage, history, historyIndex, uiLang]);
 
-  // Highlight matches text helper
+  // Highlight matches in the compact navigator without changing the source text.
   const renderHighlightedText = (text: string, query: string) => {
-    if (!query || !query.trim()) return <span>{text}</span>;
-    const parts = text.split(new RegExp(`(${query.replace(/[-\/\\^$*+?.()|[\]{}]/g, "\\$&")})`, "gi"));
-    return (
-      <span>
-        {parts.map((part, index) => 
-          part.toLowerCase() === query.toLowerCase() ? (
-            <mark key={index} className="bg-amber-100 text-amber-950 font-medium px-0.5 rounded-sm">
-              {part}
-            </mark>
-          ) : (
-            part
-          )
-        )}
-      </span>
-    );
+    const needle = query.trim().toLowerCase();
+    if (!needle) return text;
+    const chunks: React.ReactNode[] = [];
+    let from = 0;
+    const lower = text.toLowerCase();
+    for (let index = lower.indexOf(needle, from); index !== -1; index = lower.indexOf(needle, from)) {
+      chunks.push(text.slice(from, index));
+      chunks.push(<mark key={index}>{text.slice(index, index + needle.length)}</mark>);
+      from = index + needle.length;
+    }
+    chunks.push(text.slice(from));
+    return chunks;
   };
 
+  const sourceIndex = useMemo(() => new Map<string, number>(
+    (csfFile?.labels ?? []).map((label, index) => [label.id, index + 1] as const)
+  ), [csfFile]);
+  const hasDocumentChanges = csfFile !== baseline;
+  const removeLabel = (label: CsfLabel) => showConfirm(
+    t("Delete Label", "删除字条"),
+    t(`Are you sure you want to delete label "${label.name}"?`, `确定要删除字条 "${label.name}" 吗？`),
+    () => handleDeleteLabel(label.id, label.name)
+  );
+  const renderRow = (label: CsfLabel) => (
+    <div className={`string-row ${selectedLabelId === label.id ? "selected" : ""}`} key={label.id}>
+      <button type="button" className="string-select" onClick={() => setSelectedLabelId(label.id)}
+        aria-pressed={selectedLabelId === label.id}>
+        <span className="row-number">{String(sourceIndex.get(label.id) ?? "").padStart(3, "0")}</span>
+        <span className="row-body">
+          <span className="row-key" title={label.name}>{renderHighlightedText(label.name, searchIn !== "value" ? searchQuery : "")}</span>
+          <span className="row-value" title={label.value}>{label.value ? renderHighlightedText(label.value, searchIn !== "name" ? searchQuery : "") : t("(empty)", "（空文本）")}</span>
+        </span>
+        <span className="row-flags">
+          {labelHasExtraValue(label) && <span className="flag" title="WRTS">W</span>}
+          {modifiedIds.has(label.id) && <span className="modified-dot" title={t("Unsaved edit", "有未保存的修改")} />}
+        </span>
+      </button>
+      <button type="button" className="row-delete" title={t("Delete instantly", "立即删除")}
+        aria-label={t(`Delete ${label.name}`, `删除 ${label.name}`)} onClick={() => removeLabel(label)}>
+        <Trash2 size={13}/>
+      </button>
+    </div>
+  );
+
   return (
-    <div className="min-h-screen lg:h-screen lg:overflow-hidden bg-slate-50 text-slate-800 font-sans flex flex-col antialiased">
-      
-      {/* Header Panel */}
-      <header className="bg-slate-950 border-b border-slate-800 text-white shadow-xl sticky top-0 z-50">
-        <div className="max-w-7xl mx-auto px-4 py-3 flex flex-wrap justify-between items-center gap-4">
-          
-          {/* Logo Title */}
-          <div className="flex items-center gap-3">
-            <div className="bg-amber-500 text-slate-950 p-1.5 rounded-md font-bold text-xs tracking-wider flex items-center justify-center font-mono">
-              RA2
-            </div>
-            <div>
-              <h1 className="text-lg font-bold font-sans tracking-tight flex items-center gap-2">
-                {t("Red Alert 2 CSF Editor", "红警2 CSF 语言包编辑器")}
-                <span className="text-xs text-slate-400 font-normal">v1.0</span>
-              </h1>
-              <p className="text-xs text-slate-400 font-mono hidden sm:block">
-                {t("Command & Conquer String Table Modder", "命令与征服 字符串表修改工具")}
-              </p>
-            </div>
-          </div>
-
-          {/* Core File Actions */}
-          <div className="flex items-center gap-2">
-            
-            {/* Language Switcher */}
-            <button
-              onClick={toggleUiLang}
-              className="flex items-center gap-1 px-2.5 py-1.5 bg-slate-900 hover:bg-slate-850 text-amber-400 hover:text-amber-300 text-xs font-semibold rounded-md transition-all border border-slate-800 font-mono"
-              title={t("Switch language (English / 中文)", "切换界面语言 (中文 / 英文)")}
-            >
-              <Globe className="h-3.5 w-3.5" />
-              <span>{t("English", "简体中文")}</span>
-            </button>
-
-            {/* File upload trigger */}
-            <input 
-              type="file" 
-              ref={fileInputRef} 
-              onChange={handleFileUpload} 
-              accept=".csf,.json" 
-              className="hidden" 
-            />
-            
-            {csfFile ? (
-              <>
-                <div className="hidden md:flex items-center gap-3 bg-slate-900 px-3 py-1.5 rounded-md text-xs border border-slate-800 text-slate-300 font-mono">
-                  <span>{t("File:", "文件:")} <strong className="text-white">{fileName}</strong></span>
-                  <span className="text-slate-600">|</span>
-                  <span>{t("Strings:", "字符串数:")} <strong className="text-white">{csfFile.labels.length}</strong></span>
-                  {modifiedIds.size > 0 && (
-                    <>
-                      <span className="text-slate-600">|</span>
-                      <span className="flex items-center gap-1 text-amber-400">
-                        <span className="h-2 w-2 rounded-full bg-amber-400 animate-pulse"></span>
-                        {modifiedIds.size} {t("modified", "已修改")}
-                      </span>
-                    </>
-                  )}
-                </div>
-
-                {/* Undo / Redo controls */}
-                <div className="flex items-center bg-slate-900 border border-slate-800 rounded-md p-0.5">
-                  <button
-                    onClick={handleUndo}
-                    disabled={historyIndex <= 0}
-                    title={t("Undo (Ctrl+Z)", "撤销 (Ctrl+Z)")}
-                    className="p-1.5 text-slate-300 hover:text-white hover:bg-slate-800 disabled:opacity-40 disabled:hover:bg-transparent rounded-sm transition-all"
-                  >
-                    <Undo2 className="h-4 w-4" />
-                  </button>
-                  <button
-                    onClick={handleRedo}
-                    disabled={historyIndex >= history.length - 1}
-                    title={t("Redo (Ctrl+Y)", "重做 (Ctrl+Y)")}
-                    className="p-1.5 text-slate-300 hover:text-white hover:bg-slate-800 disabled:opacity-40 disabled:hover:bg-transparent rounded-sm transition-all"
-                  >
-                    <Redo2 className="h-4 w-4" />
-                  </button>
-                </div>
-
-                {/* Download Menu Button */}
-                <div className="flex items-center gap-1 bg-amber-500 rounded-md p-0.5">
-                  <button 
-                    onClick={handleExportCsf}
-                    className="flex items-center gap-1.5 px-3 py-1.5 bg-transparent hover:bg-amber-600 text-slate-950 font-semibold text-xs rounded-sm transition-all"
-                    title={t("Compile & Download RA2 string binary", "编译并下载红警2 CSF 二进制文件")}
-                  >
-                    <Download className="h-3.5 w-3.5" />
-                    {t("Export .csf", "导出 .csf")}
-                  </button>
-                  <span className="h-4 w-[1px] bg-amber-700"></span>
-                  <button 
-                    onClick={handleExportJson}
-                    className="px-2 py-1.5 bg-transparent hover:bg-amber-600 text-slate-950 font-semibold text-xs rounded-sm transition-all"
-                    title={t("Download readable JSON backup", "下载可读的 JSON 备份格式")}
-                  >
-                    JSON
-                  </button>
-                </div>
-
-                <button 
-                  onClick={handleReset}
-                  className="p-2 text-slate-400 hover:text-red-400 hover:bg-slate-900 rounded-md transition-all border border-transparent hover:border-slate-800"
-                  title={t("Close current file", "关闭当前文件")}
-                >
-                  <X className="h-4 w-4" />
-                </button>
-              </>
-            ) : (
-              <div className="flex gap-2">
-                <button
-                  onClick={() => fileInputRef.current?.click()}
-                  className="flex items-center gap-1.5 px-3.5 py-1.5 bg-amber-500 hover:bg-amber-600 text-slate-950 text-xs font-bold rounded-md transition-all cursor-pointer"
-                >
-                  <Upload className="h-3.5 w-3.5 text-slate-950 font-bold" />
-                  {t("Import File", "导入文件")}
-                </button>
-              </div>
-            )}
+    <div className="shell">
+      <header className="top">
+        <div className="brand">
+          <div className="brand-mark" aria-hidden="true">CSF</div>
+          <div>
+            <h1>{t("CSF Editor", "CSF 编辑器")} <span>v1.0</span></h1>
+            <small>{t("Command & Conquer · String table workbench", "命令与征服 · 字符串表工作台")}</small>
           </div>
         </div>
+        <button className="control language-control" onClick={toggleUiLang}
+          title={t("Switch language (English / 中文)", "切换界面语言 (中文 / 英文)")}>
+          <Globe size={14} /> <span>{t("中文", "EN")}</span>
+        </button>
       </header>
+      <input type="file" ref={fileInputRef} onChange={handleFileUpload} accept=".csf,.json" hidden/>
 
-      {/* Floating Notifications */}
-      <AnimatePresence>
-        {notification && (
-          <motion.div 
-            initial={{ opacity: 0, y: -20 }}
-            animate={{ opacity: 1, y: 0 }}
-            exit={{ opacity: 0, y: -20 }}
-            className="fixed top-16 left-1/2 -translate-x-1/2 z-[100] w-full max-w-md px-4"
-          >
-            <div className={`p-3 rounded-lg shadow-lg border text-sm flex items-center justify-between ${
-              notification.type === "success" 
-                ? "bg-slate-900 text-amber-400 border-amber-500/30" 
-                : notification.type === "error" 
-                ? "bg-red-950 text-red-200 border-red-500/30" 
-                : "bg-slate-900 text-slate-200 border-slate-700"
-            }`}>
-              <div className="flex items-center gap-2">
-                <Info className="h-4 w-4 shrink-0" />
-                <span className="font-medium">{notification.text}</span>
-              </div>
-              <button 
-                onClick={() => setNotification(null)}
-                className="text-slate-400 hover:text-white"
-              >
-                <X className="h-4 w-4" />
+      <div className="toolbar" aria-label={t("Document tools", "文件工具栏")}>
+        {csfFile ? (
+          <>
+            <div className="file-status">
+              <FileText size={15}/>
+              <strong title={fileName}>{fileName}</strong>
+              {hasDocumentChanges && <span className="modified-dot" title={t("Document changed", "文件已更改")} />}
+            </div>
+            <span className="toolbar-divider"/>
+            <div className="row history-tools">
+              <button className="control icon-control" onClick={handleUndo} disabled={historyIndex <= 0} title={t("Undo (Ctrl+Z)", "撤销 (Ctrl+Z)")}>
+                <Undo2 size={15}/><span>{t("Undo", "撤销")}</span>
               </button>
-            </div>
-          </motion.div>
-        )}
-      </AnimatePresence>
-
-      {/* Custom Confirmation Modal */}
-      <AnimatePresence>
-        {confirmDialog.isOpen && (
-          <div className="fixed inset-0 z-[110] flex items-center justify-center p-4">
-            {/* Dark Overlay */}
-            <motion.div
-              initial={{ opacity: 0 }}
-              animate={{ opacity: 0.5 }}
-              exit={{ opacity: 0 }}
-              onClick={() => setConfirmDialog(prev => ({ ...prev, isOpen: false }))}
-              className="absolute inset-0 bg-slate-950"
-            />
-            
-            {/* Dialog Content */}
-            <motion.div
-              initial={{ scale: 0.95, opacity: 0 }}
-              animate={{ scale: 1, opacity: 1 }}
-              exit={{ scale: 0.95, opacity: 0 }}
-              className="relative bg-white border border-slate-200 rounded-xl shadow-2xl max-w-md w-full overflow-hidden z-10 p-5"
-            >
-              <h3 className="text-base font-bold text-slate-900 flex items-center gap-2 mb-2">
-                <Info className="h-5 w-5 text-amber-500 shrink-0" />
-                {confirmDialog.title}
-              </h3>
-              
-              <p className="text-sm text-slate-600 mb-6 leading-relaxed">
-                {confirmDialog.message}
-              </p>
-              
-              <div className="flex items-center justify-end gap-2.5">
-                <button
-                  onClick={() => setConfirmDialog(prev => ({ ...prev, isOpen: false }))}
-                  className="px-3.5 py-1.5 border border-slate-200 hover:border-slate-300 hover:bg-slate-50 text-slate-700 text-xs font-semibold rounded-md transition-all cursor-pointer"
-                >
-                  {t("Cancel", "取消")}
-                </button>
-                <button
-                  onClick={confirmDialog.onConfirm}
-                  className="px-3.5 py-1.5 bg-amber-500 hover:bg-amber-600 text-slate-950 text-xs font-bold rounded-md transition-all cursor-pointer shadow-sm"
-                >
-                  {t("Confirm", "确定")}
-                </button>
-              </div>
-            </motion.div>
-          </div>
-        )}
-      </AnimatePresence>
-
-      {/* Main Workspace Frame */}
-      <main className="flex-1 max-w-7xl w-full mx-auto px-4 py-4 md:py-6 flex flex-col min-h-0 gap-4 lg:overflow-hidden">
-        
-        {!csfFile ? (
-          /* Empty / Welcome State */
-          <motion.div 
-            initial={{ opacity: 0, y: 15 }}
-            animate={{ opacity: 1, y: 0 }}
-            className="flex-1 bg-white border border-slate-200 rounded-xl shadow-sm p-8 max-w-3xl mx-auto w-full flex flex-col items-center justify-center text-center my-auto"
-          >
-            <div className="bg-slate-100 p-4 rounded-full text-slate-500 mb-4 border border-slate-200">
-              <FileText className="h-10 w-10 text-amber-500" />
-            </div>
-            
-            <h2 className="text-2xl font-bold tracking-tight text-slate-900 mb-2">
-              {t("CSF Online Editor", "csf在线编辑器")}
-            </h2>
-            <p className="text-slate-500 max-w-lg text-sm mb-8 leading-relaxed">
-              {t(".csf files are built-in language text files for Command & Conquer series games (fully known as C&C String File)", ".csf 文件是命令与征服系列游戏内置的语言文本文件（全称为 C&C String File）")}
-            </p>
-
-            <div className="w-full max-w-sm">
-              {/* Drag n drop card */}
-              <button 
-                onClick={() => fileInputRef.current?.click()}
-                className="w-full flex flex-col items-center gap-3 p-6 border-2 border-dashed border-slate-200 hover:border-amber-400 hover:bg-amber-50/10 rounded-xl transition-all text-center cursor-pointer group"
-              >
-                <div className="bg-slate-50 p-2.5 rounded-lg text-slate-600 border border-slate-100 group-hover:bg-amber-50 group-hover:text-amber-600 transition-colors">
-                  <Upload className="h-5 w-5" />
-                </div>
-                <div>
-                  <h3 className="font-semibold text-slate-800 text-sm">{t("Upload File", "上传语言文件")}</h3>
-                  <p className="text-xs text-slate-400 mt-0.5">{t("Supports .csf or .json backup", "支持原版 .csf 格式或 JSON 备份")}</p>
-                </div>
+              <button className="control icon-control" onClick={handleRedo} disabled={historyIndex >= history.length - 1} title={t("Redo (Ctrl+Y)", "重做 (Ctrl+Y)")}>
+                <Redo2 size={15}/><span>{t("Redo", "重做")}</span>
               </button>
+              <button className="control" onClick={handleReset} title={t("Close current file", "关闭当前文件")}><X size={14}/>{t("Close", "关闭")}</button>
             </div>
-
-            <div className="mt-8 pt-6 border-t border-slate-100 w-full max-w-md text-xs text-slate-400">
-              <span className="flex items-center justify-center gap-1.5">
-                <FileCheck className="h-3.5 w-3.5" />
-                {t("Offline decoding. Files are processed entirely in your browser.", "纯本地解析。所有文件处理均完全在您的浏览器内完成。")}
-              </span>
+            <div className="row exports">
+              <button className="control primary" onClick={handleExportCsf} title={t("Compile & Download RA2 string binary", "编译并下载红警2 CSF 二进制文件")}>
+                <Download size={14}/>{t("Export .csf", "导出 .csf")}
+              </button>
+              <button className="control" onClick={handleExportJson} title={t("Download readable JSON backup", "下载可读的 JSON 备份格式")}>JSON</button>
             </div>
-          </motion.div>
+          </>
         ) : (
-          /* Active Editor Split Grid Workspace */
-          <div className="flex-1 grid grid-cols-1 lg:grid-cols-12 gap-5 min-h-0">
-            
-            {/* LEFT COLUMN: Sidebar String Navigator (5/12) */}
-            <div className="lg:col-span-5 flex flex-col bg-white border border-slate-200 rounded-xl shadow-sm overflow-hidden min-h-[500px] lg:min-h-0 lg:h-full">
-              
-              {/* Filter controls panel */}
-              <div className="p-3 bg-slate-50 border-b border-slate-200 space-y-2">
-                
-                {/* Text search input */}
-                <div className="relative">
-                  <Search className="absolute left-2.5 top-2.5 h-4 w-4 text-slate-400" />
-                  <input
-                    type="text"
-                    value={searchQuery}
-                    onChange={(e) => setSearchQuery(e.target.value)}
-                    placeholder={t("Search string keys or translations...", "搜索 Key 键名或翻译文本...")}
-                    className="w-full bg-white border border-slate-200 rounded-md py-1.5 pl-9 pr-8 text-sm placeholder-slate-400 focus:outline-none focus:border-amber-500"
-                  />
-                  {searchQuery && (
-                    <button 
-                      onClick={() => setSearchQuery("")}
-                      className="absolute right-2.5 top-2.5 text-slate-400 hover:text-slate-600"
-                    >
-                      <X className="h-4 w-4" />
-                    </button>
-                  )}
-                </div>
-
-                {/* Sub-filtering buttons bar */}
-                <div className="flex flex-col gap-2 pt-1 text-xs">
-                  <div className="flex flex-wrap items-center justify-between gap-2">
-                    {/* Search Targets */}
-                    <div className="flex items-center gap-1">
-                      <span className="text-[10px] text-slate-400 font-mono mr-1">{t("Search In:", "搜索范围:")}</span>
-                      <div className="flex items-center gap-1 bg-slate-200/60 p-0.5 rounded-md text-slate-600">
-                        <button
-                          onClick={() => setSearchIn("both")}
-                          className={`px-2 py-0.5 rounded-sm text-[11px] ${searchIn === "both" ? "bg-white text-slate-900 font-medium shadow-2xs" : "hover:text-slate-900"}`}
-                        >
-                          {t("All", "全部")}
-                        </button>
-                        <button
-                          onClick={() => setSearchIn("name")}
-                          className={`px-2 py-0.5 rounded-sm text-[11px] ${searchIn === "name" ? "bg-white text-slate-900 font-medium shadow-2xs" : "hover:text-slate-900"}`}
-                        >
-                          {t("Keys", "键名")}
-                        </button>
-                        <button
-                          onClick={() => setSearchIn("value")}
-                          className={`px-2 py-0.5 rounded-sm text-[11px] ${searchIn === "value" ? "bg-white text-slate-900 font-medium shadow-2xs" : "hover:text-slate-900"}`}
-                        >
-                          {t("Text", "文本")}
-                        </button>
-                      </div>
-                    </div>
-
-                    {/* View Mode Toggle */}
-                    <div className="flex items-center gap-1">
-                      <span className="text-[10px] text-slate-400 font-mono mr-1">{t("Layout:", "布局方式:")}</span>
-                      <div className="flex items-center gap-1 bg-slate-200/60 p-0.5 rounded-md text-slate-600">
-                        <button
-                          onClick={() => setViewMode("categorized")}
-                          className={`px-2 py-0.5 rounded-sm text-[11px] ${viewMode === "categorized" ? "bg-white text-slate-900 font-medium shadow-2xs" : "hover:text-slate-900"}`}
-                        >
-                          {t("Categories", "自动分类")}
-                        </button>
-                        <button
-                          onClick={() => setViewMode("flat")}
-                          className={`px-2 py-0.5 rounded-sm text-[11px] ${viewMode === "flat" ? "bg-white text-slate-900 font-medium shadow-2xs" : "hover:text-slate-900"}`}
-                        >
-                          {t("Flat List", "完整列表")}
-                        </button>
-                      </div>
-                    </div>
-                  </div>
-
-                  {/* Filter checkboxes & collapse actions */}
-                  <div className="flex items-center justify-between border-t border-slate-200/60 pt-1.5 text-slate-600">
-                    <div className="flex items-center gap-3">
-                      <label className="flex items-center gap-1.5 cursor-pointer hover:text-slate-900 select-none">
-                        <input
-                          type="checkbox"
-                          checked={filterHasExtra}
-                          onChange={(e) => setFilterHasExtra(e.target.checked)}
-                          className="rounded border-slate-300 text-amber-500 focus:ring-amber-500/30 h-3.5 w-3.5"
-                        />
-                        <span>{t("With Extra", "含附加值(YR)")}</span>
-                      </label>
-
-                      <label className="flex items-center gap-1.5 cursor-pointer hover:text-slate-900 select-none">
-                        <input
-                          type="checkbox"
-                          checked={filterModifiedOnly}
-                          onChange={(e) => setFilterModifiedOnly(e.target.checked)}
-                          className="rounded border-slate-300 text-amber-500 focus:ring-amber-500/30 h-3.5 w-3.5"
-                        />
-                        <span>{t("Modified", "已修改")}</span>
-                      </label>
-                    </div>
-
-                    {viewMode === "categorized" && sortedCategories.length > 0 && (
-                      <div className="flex items-center gap-1.5 font-mono text-[10px] text-slate-400">
-                        <button 
-                          onClick={handleExpandAllCategories} 
-                          className="hover:text-amber-600 hover:underline cursor-pointer"
-                        >
-                          {t("Expand All", "全部展开")}
-                        </button>
-                        <span>|</span>
-                        <button 
-                          onClick={handleCollapseAllCategories} 
-                          className="hover:text-amber-600 hover:underline cursor-pointer"
-                        >
-                          {t("Collapse All", "全部折叠")}
-                        </button>
-                      </div>
-                    )}
-                  </div>
-
-                </div>
-              </div>
-
-              {/* Sidebar Quick-Action Buttons */}
-              <div className="px-3 py-2 border-b border-slate-100 flex items-center justify-between bg-slate-50/50">
-                <span className="text-xs font-mono text-slate-500">
-                  {t("Showing", "显示")} <strong>{filteredLabels.length}</strong> {t("of", "/ 共")} {csfFile.labels.length} {t("keys", "个键名")}
-                </span>
-
-                <button
-                  onClick={handleAddLabel}
-                  className="flex items-center gap-1 px-2.5 py-1 bg-slate-900 hover:bg-slate-800 text-white font-semibold text-xs rounded-md transition-all shadow-sm"
-                  title={t("Insert a brand new label at top", "在列表最上方插入全新字符串字条")}
-                >
-                  <Plus className="h-3.5 w-3.5" />
-                  {t("Add Label", "新建字条")}
-                </button>
-              </div>
-
-              {/* Labels list */}
-              <div className="flex-1 overflow-y-auto divide-y divide-slate-100">
-                {viewMode === "flat" ? (
-                  paginatedLabels.length > 0 ? (
-                    paginatedLabels.map((lbl, idx) => {
-                      const isSelected = selectedLabelId === lbl.id;
-                      const isModified = modifiedIds.has(lbl.id);
-                      const labelIndex = csfFile.labels.findIndex(l => l.id === lbl.id);
-                      
-                      return (
-                        <div
-                          key={lbl.id}
-                          onClick={() => setSelectedLabelId(lbl.id)}
-                          className={`p-3 text-left transition-all cursor-pointer relative group flex items-start gap-2.5 ${
-                            isSelected 
-                              ? "bg-amber-50/40 border-l-3 border-amber-500 pl-2.5" 
-                              : "hover:bg-slate-50 border-l-3 border-transparent"
-                          }`}
-                        >
-                          {/* Number Indicator */}
-                          <span className="text-[10px] font-mono text-slate-400 mt-1 shrink-0 w-8 text-right">
-                            #{labelIndex + 1}
-                          </span>
-
-                          <div className="flex-1 min-w-0">
-                            {/* Label Key */}
-                            <div className="flex items-center justify-between gap-1.5">
-                              <span className="font-mono text-xs font-semibold text-slate-900 truncate block">
-                                {renderHighlightedText(lbl.name, searchIn !== "value" ? searchQuery : "")}
-                              </span>
-                              
-                              <div className="flex items-center gap-1.5">
-                                {labelHasExtraValue(lbl) && (
-                                  <span className="text-[9px] bg-slate-100 text-slate-600 px-1 py-0.5 rounded font-mono font-medium scale-90 shrink-0">
-                                    YR
-                                  </span>
-                                )}
-                                
-                                {/* Modified dot */}
-                                {isModified && (
-                                  <span className="h-2 w-2 rounded-full bg-amber-500 shrink-0" title={t("Unsaved edit", "有未保存的修改")}></span>
-                                )}
-                              </div>
-                            </div>
-
-                            {/* Preview String Value */}
-                            <p className="text-xs text-slate-500 truncate mt-0.5 pr-4">
-                              {lbl.value 
-                                ? renderHighlightedText(lbl.value, searchIn !== "name" ? searchQuery : "") 
-                                : <span className="italic text-slate-300">{t("Empty translation", "空文本")}</span>}
-                            </p>
-                          </div>
-
-                          {/* Quick Trash/Delete inside row on hover */}
-                          <button
-                            onClick={(e) => {
-                              e.stopPropagation();
-                              showConfirm(
-                                t("Delete Label", "删除字条"),
-                                t(`Are you sure you want to delete label "${lbl.name}"?`, `确定要删除字条 "${lbl.name}" 吗？`),
-                                () => handleDeleteLabel(lbl.id, lbl.name)
-                              );
-                            }}
-                            className="absolute right-2 top-1/2 -translate-y-1/2 p-1.5 text-slate-400 hover:text-red-500 hover:bg-red-50 rounded opacity-0 group-hover:opacity-100 transition-opacity"
-                            title={t("Delete instantly", "立即删除")}
-                          >
-                            <Trash2 className="h-3.5 w-3.5" />
-                          </button>
-                        </div>
-                      );
-                    })
-                  ) : (
-                    <div className="p-8 text-center text-slate-400 flex flex-col items-center justify-center h-full">
-                      <FileText className="h-8 w-8 text-slate-200 mb-2" />
-                      <p className="text-sm font-medium">{t("No results found", "没有找到结果")}</p>
-                      <p className="text-xs text-slate-400 mt-0.5">{t("Adjust or clear search filters", "请尝试调整或清除搜索过滤条件")}</p>
-                    </div>
-                  )
-                ) : (
-                  // Categorized (Accordion) View
-                  sortedCategories.length > 0 ? (
-                    sortedCategories.map((cat) => {
-                      const catLabels = labelsByCategory[cat] || [];
-                      const isExpanded = !!expandedCategories[cat];
-
-                      return (
-                        <div key={cat} className="flex flex-col">
-                          {/* Category Header */}
-                          <div 
-                            onClick={() => handleToggleCategory(cat)}
-                            className="flex items-center justify-between px-3 py-2 bg-slate-100/60 border-b border-slate-200/80 cursor-pointer select-none hover:bg-slate-200/40 transition-colors"
-                          >
-                            <div className="flex items-center gap-1.5 min-w-0">
-                              <span className="text-slate-500 shrink-0">
-                                {isExpanded ? (
-                                  <ChevronRight className="h-3.5 w-3.5 rotate-90 transition-transform duration-150" />
-                                ) : (
-                                  <ChevronRight className="h-3.5 w-3.5 transition-transform duration-150" />
-                                )}
-                              </span>
-                              <span className="font-mono text-xs font-bold text-slate-700 uppercase tracking-wider truncate">
-                                {cat}
-                              </span>
-                              <span className="text-[10px] bg-slate-200/80 text-slate-600 px-1.5 py-0.2 rounded-full font-mono font-semibold">
-                                {catLabels.length}
-                              </span>
-                            </div>
-                          </div>
-
-                          {/* Category Items */}
-                          {isExpanded && (
-                            <div className="divide-y divide-slate-100 bg-white">
-                              {catLabels.map((lbl) => {
-                                const isSelected = selectedLabelId === lbl.id;
-                                const isModified = modifiedIds.has(lbl.id);
-                                const labelIndex = csfFile.labels.findIndex(l => l.id === lbl.id);
-
-                                return (
-                                  <div
-                                    key={lbl.id}
-                                    onClick={() => setSelectedLabelId(lbl.id)}
-                                    className={`p-3 text-left transition-all cursor-pointer relative group flex items-start gap-2.5 ${
-                                      isSelected 
-                                        ? "bg-amber-50/40 border-l-3 border-amber-500 pl-2.5" 
-                                        : "hover:bg-slate-50 border-l-3 border-transparent"
-                                    }`}
-                                  >
-                                    {/* Number Indicator */}
-                                    <span className="text-[10px] font-mono text-slate-400 mt-1 shrink-0 w-8 text-right">
-                                      #{labelIndex + 1}
-                                    </span>
-
-                                    <div className="flex-1 min-w-0">
-                                      {/* Label Key */}
-                                      <div className="flex items-center justify-between gap-1.5">
-                                        <span className="font-mono text-xs font-semibold text-slate-900 truncate block">
-                                          {renderHighlightedText(lbl.name, searchIn !== "value" ? searchQuery : "")}
-                                        </span>
-                                        
-                                        <div className="flex items-center gap-1.5">
-                                          {labelHasExtraValue(lbl) && (
-                                            <span className="text-[9px] bg-slate-100 text-slate-600 px-1 py-0.5 rounded font-mono font-medium scale-90 shrink-0">
-                                              YR
-                                            </span>
-                                          )}
-                                          
-                                          {/* Modified dot */}
-                                          {isModified && (
-                                            <span className="h-2 w-2 rounded-full bg-amber-500 shrink-0" title={t("Unsaved edit", "有未保存的修改")}></span>
-                                          )}
-                                        </div>
-                                      </div>
-
-                                      {/* Preview String Value */}
-                                      <p className="text-xs text-slate-500 truncate mt-0.5 pr-4">
-                                        {lbl.value 
-                                          ? renderHighlightedText(lbl.value, searchIn !== "name" ? searchQuery : "") 
-                                          : <span className="italic text-slate-300">{t("Empty translation", "空文本")}</span>}
-                                      </p>
-                                    </div>
-
-                                    {/* Quick Trash/Delete inside row on hover */}
-                                    <button
-                                      onClick={(e) => {
-                                        e.stopPropagation();
-                                        showConfirm(
-                                          t("Delete Label", "删除字条"),
-                                          t(`Are you sure you want to delete label "${lbl.name}"?`, `确定要删除字条 "${lbl.name}" 吗？`),
-                                          () => handleDeleteLabel(lbl.id, lbl.name)
-                                        );
-                                      }}
-                                      className="absolute right-2 top-1/2 -translate-y-1/2 p-1.5 text-slate-400 hover:text-red-500 hover:bg-red-50 rounded opacity-0 group-hover:opacity-100 transition-opacity"
-                                      title={t("Delete instantly", "立即删除")}
-                                    >
-                                      <Trash2 className="h-3.5 w-3.5" />
-                                    </button>
-                                  </div>
-                                );
-                              })}
-                            </div>
-                          )}
-                        </div>
-                      );
-                    })
-                  ) : (
-                    <div className="p-8 text-center text-slate-400 flex flex-col items-center justify-center h-full">
-                      <FileText className="h-8 w-8 text-slate-200 mb-2" />
-                      <p className="text-sm font-medium">{t("No results found", "没有找到结果")}</p>
-                      <p className="text-xs text-slate-400 mt-0.5">{t("Adjust or clear search filters", "请尝试调整或清除搜索过滤条件")}</p>
-                    </div>
-                  )
-                )}
-              </div>
-
-              {/* Pagination / Count bar */}
-              {viewMode === "flat" ? (
-                <div className="p-3 border-t border-slate-200 bg-slate-50 flex items-center justify-between text-xs text-slate-500 font-mono">
-                  <button
-                    disabled={currentPage <= 1}
-                    onClick={() => handlePageChange(currentPage - 1)}
-                    className="p-1 rounded border border-slate-200 bg-white hover:bg-slate-50 disabled:opacity-40 transition-colors cursor-pointer"
-                  >
-                    <ChevronLeft className="h-4 w-4" />
-                  </button>
-                  
-                  <span>
-                    {t("Page", "第")} <strong>{currentPage}</strong> {t("of", "页 / 共")} <strong>{totalPages}</strong> {t("pages", "页")}
-                  </span>
-
-                  <button
-                    disabled={currentPage >= totalPages}
-                    onClick={() => handlePageChange(currentPage + 1)}
-                    className="p-1 rounded border border-slate-200 bg-white hover:bg-slate-50 disabled:opacity-40 transition-colors cursor-pointer"
-                  >
-                    <ChevronRight className="h-4 w-4" />
-                  </button>
-                </div>
-              ) : (
-                <div className="p-3 border-t border-slate-200 bg-slate-50 flex items-center justify-between text-xs text-slate-500 font-mono">
-                  <span>
-                    {t("Categories:", "分类数量:")} <strong>{sortedCategories.length}</strong>
-                  </span>
-                  <span>
-                    {t("Strings matched:", "符合字条数:")} <strong>{filteredLabels.length}</strong>
-                  </span>
-                </div>
-              )}
-
-            </div>
-
-            {/* RIGHT COLUMN: Focused Editing Panel (7/12) */}
-            <div className="lg:col-span-7 flex flex-col lg:h-full lg:min-h-0">
-              
-              <AnimatePresence mode="wait">
-                {activeLabel ? (
-                  <motion.div
-                    key={activeLabel.id}
-                    initial={{ opacity: 0, x: 10 }}
-                    animate={{ opacity: 1, x: 0 }}
-                    exit={{ opacity: 0, x: -10 }}
-                    className="flex-1 bg-white border border-slate-200 rounded-xl shadow-sm overflow-hidden flex flex-col"
-                  >
-                    
-                    {/* Panel Header */}
-                    <div className="px-4 py-3 bg-slate-50 border-b border-slate-200 flex items-center justify-between gap-3 flex-wrap">
-                      <div className="flex items-center gap-2">
-                        <span className="text-xs bg-slate-200 text-slate-700 font-mono font-medium px-2 py-0.5 rounded-md">
-                          {t("Key:", "键名:")}
-                        </span>
-                        <h2 className="text-sm font-mono font-bold text-slate-950 truncate max-w-xs sm:max-w-md">
-                          {activeLabel.name}
-                        </h2>
-                      </div>
-
-                      <div className="flex items-center gap-1.5">
-                        <button
-                          onClick={() => handleDuplicateLabel(activeLabel)}
-                          className="flex items-center gap-1 px-2.5 py-1.5 border border-slate-200 hover:border-slate-300 hover:bg-slate-50 text-slate-700 text-xs font-semibold rounded-md transition-all cursor-pointer"
-                          title={t("Clone this entry", "复制并克隆本条字符串")}
-                        >
-                          <Copy className="h-3.5 w-3.5" />
-                          {t("Duplicate", "克隆字条")}
-                        </button>
-                        <button
-                          onClick={() => {
-                            showConfirm(
-                              t("Delete Label", "删除字条"),
-                              t(`Are you sure you want to delete label "${activeLabel.name}"?`, `确定要删除字条 "${activeLabel.name}" 吗？`),
-                              () => handleDeleteLabel(activeLabel.id, activeLabel.name)
-                            );
-                          }}
-                          className="flex items-center gap-1 px-2.5 py-1.5 bg-red-50 hover:bg-red-100 text-red-600 text-xs font-semibold rounded-md transition-all cursor-pointer"
-                          title={t("Remove this string", "彻底删除本条字符串")}
-                        >
-                          <Trash2 className="h-3.5 w-3.5" />
-                          {t("Delete", "删除字条")}
-                        </button>
-                      </div>
-                    </div>
-
-                    {/* Active Edit Form Panel */}
-                    <div className="p-4 sm:p-5 space-y-4 flex-1 overflow-y-auto">
-                      
-                      {/* 1. Label Identifier key */}
-                      <div className="space-y-1">
-                        <label className="block text-xs font-semibold text-slate-700 uppercase tracking-wider font-mono">
-                          {t("Label Identifier (String ID Key)", "键名标识符 (String ID 键名)")}
-                        </label>
-                        <input
-                          type="text"
-                          value={activeLabel.name}
-                          onChange={(e) => handleUpdateActiveLabel({ name: e.target.value })}
-                          className="w-full bg-slate-50 border border-slate-200 rounded-md py-2 px-3 text-sm font-mono font-semibold focus:bg-white focus:outline-none focus:border-amber-500 uppercase"
-                          placeholder="e.g. Name:E1"
-                        />
-                        <p className="text-[10px] text-slate-400">
-                          {t("Normally in uppercase (e.g. TXT:PLAY). Unique key used by INI rules to reference game strings.", "通常为大写，用英文冒号分隔分类（例如 GUI:NAME）。这是 rules.ini / art.ini 配置文件调用对应文本的唯一检索标志。")}
-                        </p>
-                      </div>
-
-                      {/* 2. String Translated Value */}
-                      <div className="space-y-1">
-                        <div className="flex justify-between items-center">
-                          <label className="block text-xs font-semibold text-slate-700 uppercase tracking-wider font-mono">
-                            {t("Localized Translation Value", "本地化翻译文本内容")}
-                          </label>
-                          <span className="text-[10px] text-slate-400 font-mono">
-                            {activeLabel.value.length} {t("chars", "字符")}
-                          </span>
-                        </div>
-                        <textarea
-                          value={activeLabel.value}
-                          onChange={(e) => handleUpdateActiveLabel({ value: e.target.value })}
-                          rows={6}
-                          className="w-full bg-slate-50 border border-slate-200 rounded-md py-2 px-3 text-sm focus:bg-white focus:outline-none focus:border-amber-500 leading-relaxed font-sans"
-                          placeholder={t("Type translated ingame text description...", "在此处输入翻译后要在游戏里显示的文本...")}
-                        />
-                        <p className="text-[10px] text-slate-400">
-                          {t("Supports newlines if the game rendering context supports multi-line text blocks.", "支持换行。当用于任务介绍、加载界面或雷达文本时，多行文本可正常在游戏中渲染。")}
-                        </p>
-                      </div>
-
-                      {/* 3. Extra Yuri Value */}
-                      <div className="space-y-1">
-                        <div className="flex items-center gap-2">
-                          <label className="block text-xs font-semibold text-slate-700 uppercase tracking-wider font-mono">
-                            {t("Extra String value (WRTS)", "附加关联字符串 (WRTS/Extra)")}
-                          </label>
-                          <span className="bg-amber-100 text-amber-800 text-[9px] font-mono font-bold px-1 rounded">
-                            {t("Optional / YR", "选填 / 尤里的复仇")}
-                          </span>
-                        </div>
-                        <input
-                          type="text"
-                          value={activeLabel.extraValue || ""}
-                          onChange={(e) => handleUpdateActiveLabel({ extraValue: e.target.value })}
-                          className="w-full bg-slate-50 border border-slate-200 rounded-md py-2 px-3 text-sm focus:bg-white focus:outline-none focus:border-amber-500 font-mono"
-                          placeholder={t("e.g. Special trigger metadata", "例如特殊触发额外数据")}
-                        />
-                        <p className="text-[10px] text-slate-400">
-                          {t("Yuri's Revenge features optional supplementary ASCII extra strings stored as WRTS blocks. Leave blank for standard RTS blocks.", "《尤里的复仇》扩展包格式特有的可选附加 ASCII 字段。如果不做特殊触发器读取，通常请留空。")}
-                        </p>
-                      </div>
-
-                      {/* Active Label Index info footer */}
-                      <div className="pt-4 border-t border-slate-100 flex items-center justify-between text-xs text-slate-400">
-                        <span className="flex items-center gap-1.5 font-mono">
-                          <Info className="h-3.5 w-3.5 text-slate-300" />
-                          {t("Changes auto-saved instantly to workspace memory.", "更改已实时同步保存至浏览器本地内存。")}
-                        </span>
-                        
-                        {modifiedIds.has(activeLabel.id) && (
-                          <span className="flex items-center gap-1.5 text-amber-500 font-mono font-semibold">
-                            <span className="h-1.5 w-1.5 rounded-full bg-amber-500"></span>
-                            {t("Modified", "已修改")}
-                          </span>
-                        )}
-                      </div>
-
-                    </div>
-
-                    {/* Metadata Settings / Global options bar at bottom of detail pane */}
-                    <div className="p-3 bg-slate-50 border-t border-slate-200 grid grid-cols-2 gap-3 text-xs">
-                      
-                      {/* Language Selection */}
-                      <div className="space-y-1">
-                        <label className="block text-[10px] font-semibold text-slate-500 uppercase tracking-wider font-mono">
-                          {t("File Language ID", "语言代码 (Language ID)")}
-                        </label>
-                        <select
-                          value={csfFile.language}
-                          onChange={(e) => handleLanguageChange(parseInt(e.target.value))}
-                          className="w-full bg-white border border-slate-200 rounded-md py-1 px-2 focus:outline-none focus:border-amber-500"
-                        >
-                          {LANGUAGES[csfFile.language] === undefined && (
-                            <option value={csfFile.language}>{csfFile.language} - {t("Unknown / preserved", "未知 / 已保留")}</option>
-                          )}
-                          {LANGUAGE_LIST.map((lang) => (
-                            <option key={lang.id} value={lang.id}>
-                              {lang.id} - {lang.name}
-                            </option>
-                          ))}
-                        </select>
-                      </div>
-
-                      {/* Version identifier */}
-                      <div className="space-y-1">
-                        <label className="block text-[10px] font-semibold text-slate-500 uppercase tracking-wider font-mono">
-                          {t("CSF Format Version", "CSF 格式主版本号")}
-                        </label>
-                        <input
-                          type="number"
-                          value={csfFile.version}
-                          min={0}
-                          max={0xFFFFFFFF}
-                          step={1}
-                          onChange={(e) => handleVersionChange(e.target.valueAsNumber)}
-                          className="w-full bg-white border border-slate-200 rounded-md py-1 px-2 focus:outline-none focus:border-amber-500 font-mono"
-                        />
-                      </div>
-
-                    </div>
-
-                  </motion.div>
-                ) : (
-                  <div className="flex-1 bg-white border border-slate-200 rounded-xl shadow-sm p-6 flex flex-col items-center justify-center text-center text-slate-400 min-h-[400px]">
-                    <Globe className="h-12 w-12 text-slate-200 mb-2" />
-                    <h3 className="text-base font-semibold text-slate-700">{t("No label selected", "未选择任何字条")}</h3>
-                    <p className="text-xs text-slate-400 max-w-xs mt-1">
-                      {t("Choose a translation key from the left navigator, search for specific terms, or add a fresh string key.", "请从左侧导航栏中选择一个翻译字条，或在搜索栏过滤、或新建一个全新字符串。")}
-                    </p>
-                  </div>
-                )}
-              </AnimatePresence>
-
-              {/* Quick instructions and key bindings banner */}
-              <div className="mt-3 bg-slate-900 border border-slate-800 p-3 rounded-xl text-slate-300 text-xs shadow-xs">
-                <h4 className="font-semibold text-slate-100 mb-1 flex items-center gap-1.5 font-mono">
-                  <span className="p-1 rounded bg-slate-850 border border-slate-800 text-[10px]">TIPS</span>
-                  {t("Keyboard Shortcuts", "快捷键")}
-                </h4>
-                <ul className="grid grid-cols-1 sm:grid-cols-2 gap-1.5 text-[11px] text-slate-400 font-mono">
-                  <li className="flex items-center gap-1.5">
-                    <kbd className="bg-slate-800 text-slate-200 px-1 rounded border border-slate-700 text-[10px]">↑</kbd> 
-                    <kbd className="bg-slate-800 text-slate-200 px-1 rounded border border-slate-700 text-[10px]">↓</kbd> 
-                    <span>{t("Select previous/next label", "上下切换选中字条")}</span>
-                  </li>
-                  <li className="flex items-center gap-1.5">
-                    <kbd className="bg-slate-800 text-slate-200 px-1 rounded border border-slate-700 text-[10px]">Tab</kbd>
-                    <span>{t("Quickly cycle between input fields", "在各个输入框间循环焦点")}</span>
-                  </li>
-                  <li className="flex items-center gap-1.5">
-                    <kbd className="bg-slate-800 text-slate-200 px-1.5 rounded border border-slate-700 text-[10px]">Ctrl + Z</kbd>
-                    <span>{t("Undo modification", "撤销一步修改")}</span>
-                  </li>
-                  <li className="flex items-center gap-1.5">
-                    <kbd className="bg-slate-800 text-slate-200 px-1.5 rounded border border-slate-700 text-[10px]">Ctrl + Y</kbd>
-                    <span>{t("Redo modification", "恢复一步修改")}</span>
-                  </li>
-                </ul>
-              </div>
-
-            </div>
-
-          </div>
+          <>
+            <button className="control primary" onClick={() => fileInputRef.current?.click()}><Upload size={14}/>{t("Import File", "导入文件")}</button>
+            <button className="control" onClick={createNewFile}><Plus size={14}/>{t("New file", "新建文件")}</button>
+            <button className="control" onClick={loadSampleData}>{t("Sample table", "示例字表")}</button>
+            <span className="toolbar-caption">{t("Local processing · .csf / .json", "本地解析 · .csf / .json")}</span>
+          </>
         )}
+      </div>
 
-      </main>
-
-      {/* Humble, Clean Footer */}
-      <footer className="bg-white border-t border-slate-200 py-3 text-center text-xs text-slate-400 mt-auto font-mono">
-        <div className="max-w-7xl mx-auto px-4 text-center">
-          <span>
-            {t("Red Alert 2 String Table Editor &copy; 2026. Fully client-side processing.By Lirt1218.", "《红色警戒2》CSF 语言包二进制编辑器 &copy; 2026。100% 浏览器客户端解析，无需上传服务器。By Lirt1218")}
-          </span>
+      {notification && (
+        <div className={`notice ${notification.type}`} role={notification.type === "error" ? "alert" : "status"}>
+          <Info size={14}/><span>{notification.text}</span>
+          <button onClick={() => setNotification(null)} aria-label={t("Dismiss", "关闭通知")}><X size={15}/></button>
         </div>
-      </footer>
+      )}
 
+      {confirmDialog.isOpen && (
+        <div className="dialog-backdrop" onClick={() => setConfirmDialog(prev => ({ ...prev, isOpen: false }))}>
+          <section className="dialog" role="dialog" aria-modal="true" aria-label={confirmDialog.title} onClick={e => e.stopPropagation()}>
+            <h2>{confirmDialog.title}</h2>
+            <p>{confirmDialog.message}</p>
+            <div className="row dialog-actions">
+              <button className="control" onClick={() => setConfirmDialog(prev => ({ ...prev, isOpen: false }))}>{t("Cancel", "取消")}</button>
+              <button className="control primary" onClick={confirmDialog.onConfirm}>{t("Confirm", "确定")}</button>
+            </div>
+          </section>
+        </div>
+      )}
+
+      <main>
+        {!csfFile ? (
+          <div className="start-workspace">
+            <section className="panel start-panel">
+              <div className="panel-heading"><h2>{t("Open string table", "打开字符串表")}</h2><span className="mono muted">CSF / JSON</span></div>
+              <button className="import-area" onClick={() => fileInputRef.current?.click()}>
+                <FileText size={38} strokeWidth={1.3}/>
+                <strong>{t("Select a local CSF or JSON file", "选择本地 CSF 或 JSON 文件")}</strong>
+                <span>{t("Files remain in your browser.", "文件仅在浏览器内处理。")}</span>
+                <span className="control primary"><Upload size={14}/>{t("Choose file", "选择文件")}</span>
+              </button>
+              <div className="start-actions row">
+                <button className="control" onClick={createNewFile}><Plus size={14}/>{t("New file", "新建文件")}</button>
+                <button className="control" onClick={loadSampleData}>{t("Load sample", "加载示例")}</button>
+              </div>
+            </section>
+            <aside className="panel format-panel">
+              <section className="section">
+                <h2>{t("Supported format", "格式说明")}</h2>
+                <dl className="format-dl">
+                  <div><dt>{t("Files", "文件")}</dt><dd>.csf / .json</dd></div>
+                  <div><dt>{t("Main text", "正文")}</dt><dd>UTF-16LE</dd></div>
+                  <div><dt>{t("Keys / extras", "键名 / 附加值")}</dt><dd>8-bit</dd></div>
+                  <div><dt>{t("Records", "记录")}</dt><dd>LBL · RTS · WRTS</dd></div>
+                </dl>
+                <p className="caption">{t("For Red Alert 2 and Yuri's Revenge string tables. Malformed or multi-string labels are rejected to avoid data loss.", "适用于红警 2 与尤里的复仇的字符串表。拒绝损坏文件与多字符串标签，避免数据丢失。")}</p>
+              </section>
+              <section className="section">
+                <h2>{t("Workflow", "操作流程")}</h2>
+                <ol className="workflow">
+                  <li>{t("Import a source file or start a new table", "导入原始文件或新建字表")}</li>
+                  <li>{t("Search, edit and review string entries", "搜索、编辑并检查字符串")}</li>
+                  <li>{t("Export CSF or back up as JSON", "导出 CSF 或以 JSON 备份")}</li>
+                </ol>
+              </section>
+            </aside>
+          </div>
+        ) : (
+          <>
+            <div className="document-strip" aria-label={t("Document details", "文件信息")}>
+              <div><small>{t("STRINGS", "字符串")}</small><strong>{csfFile.labels.length.toLocaleString()}</strong></div>
+              <div><small>{t("MATCHED", "匹配")}</small><strong>{filteredLabels.length.toLocaleString()}</strong></div>
+              <div><small>{t("MODIFIED", "已修改")}</small><strong>{modifiedIds.size.toLocaleString()}</strong></div>
+              <div><small>{t("CATEGORIES", "分类")}</small><strong>{sortedCategories.length.toLocaleString()}</strong></div>
+              <div><small>{t("FORMAT", "格式")}</small><strong className="small-value">CSF v{csfFile.version}</strong></div>
+            </div>
+
+            <div className="workspace">
+              <section className="panel navigator" aria-label={t("String navigator", "字条导航")}>
+                <div className="panel-heading">
+                  <h2><span className="step">01</span> {t("String table", "字符串表")}</h2>
+                  <button className="control primary small" onClick={handleAddLabel} title={t("Insert a brand new label at top", "在列表最上方插入全新字符串字条")}><Plus size={14}/>{t("Add Label", "新建字条")}</button>
+                </div>
+                <div className="filters">
+                  <div className="search-box">
+                    <Search size={15}/>
+                    <input type="search" value={searchQuery} onChange={e => setSearchQuery(e.target.value)}
+                      placeholder={t("Search string keys or translations...", "搜索 Key 键名或翻译文本...")}
+                      aria-label={t("Search string keys or translations", "搜索键名或翻译文本")}/>
+                    {searchQuery && <button onClick={() => setSearchQuery("")} aria-label={t("Clear search", "清除搜索")}><X size={14}/></button>}
+                  </div>
+                  <div className="filter-row">
+                    <div className="row">
+                      <span className="caption">{t("Search", "范围")}</span>
+                      <div className="segments">
+                        {(["both","name","value"] as const).map(scope => <button key={scope} className="segment" aria-pressed={searchIn === scope} onClick={() => setSearchIn(scope)}>{scope === "both" ? t("All","全部") : scope === "name" ? t("Keys","键名") : t("Text","文本")}</button>)}
+                      </div>
+                    </div>
+                    <div className="row">
+                      <div className="segments">
+                        <button className="segment" aria-pressed={viewMode === "categorized"} onClick={() => setViewMode("categorized")}>{t("Categories","分类")}</button>
+                        <button className="segment" aria-pressed={viewMode === "flat"} onClick={() => setViewMode("flat")}>{t("Flat List","列表")}</button>
+                      </div>
+                    </div>
+                  </div>
+                  <div className="filter-row">
+                    <div className="row">
+                      <label className="check"><input type="checkbox" checked={filterHasExtra} onChange={e => setFilterHasExtra(e.target.checked)}/>{t("With Extra","含附加值")}</label>
+                      <label className="check"><input type="checkbox" checked={filterModifiedOnly} onChange={e => setFilterModifiedOnly(e.target.checked)}/>{t("Modified","已修改")}</label>
+                    </div>
+                    {viewMode === "categorized" && <div className="row compact">
+                      <button className="text-control" onClick={handleExpandAllCategories}>{t("Expand All","全展开")}</button>
+                      <button className="text-control" onClick={handleCollapseAllCategories}>{t("Collapse All","全折叠")}</button>
+                    </div>}
+                  </div>
+                </div>
+                <div className="list-heading"><span>#</span><span>{t("KEY / TEXT","键名 / 正文预览")}</span><span>{t("FLAGS","标记")}</span></div>
+                <div className="string-list">
+                  {filteredLabels.length === 0 ? (
+                    <div className="empty-list">{t("No results found","没有找到结果")}</div>
+                  ) : viewMode === "flat" ? paginatedLabels.map(renderRow) : sortedCategories.map(category => {
+                    const labels = labelsByCategory[category];
+                    const expanded = !!expandedCategories[category];
+                    return <div className="category" key={category}>
+                      <button type="button" className="category-toggle" aria-expanded={expanded} onClick={() => handleToggleCategory(category)}>
+                        <ChevronRight size={14} className={expanded ? "expanded" : ""}/><strong>{category}</strong><span>{labels.length}</span>
+                      </button>
+                      {expanded && labels.map(renderRow)}
+                    </div>;
+                  })}
+                </div>
+                <div className="panel-foot mono">
+                  {viewMode === "flat" ? <>
+                    <button className="control small" disabled={currentPage <= 1} onClick={() => handlePageChange(currentPage - 1)} title={t("Previous page","上一页")}><ChevronLeft size={14}/></button>
+                    <span>{t("Page","页码")} <b>{currentPage}</b> / {totalPages}</span>
+                    <button className="control small" disabled={currentPage >= totalPages} onClick={() => handlePageChange(currentPage + 1)} title={t("Next page","下一页")}><ChevronRight size={14}/></button>
+                  </> : <>
+                    <span>{sortedCategories.length} {t("categories","分类")}</span>
+                    <span>{filteredLabels.length} / {csfFile.labels.length}</span>
+                  </>}
+                </div>
+              </section>
+
+              <aside className="panel inspector">
+                <div className="panel-heading">
+                  <h2><span className="step">02</span> {t("String inspector","字条编辑")}</h2>
+                  {activeLabel && <div className="row compact">
+                    <button className="control small" onClick={() => handleDuplicateLabel(activeLabel)} title={t("Clone this entry","复制并克隆本条字符串")}><Copy size={13}/>{t("Duplicate","克隆")}</button>
+                    <button className="control danger small" onClick={() => removeLabel(activeLabel)} title={t("Remove this string","彻底删除本条字符串")}><Trash2 size={13}/>{t("Delete","删除")}</button>
+                  </div>}
+                </div>
+                {activeLabel ? (
+                  <div className="inspector-content">
+                    <div className="entry-heading mono">
+                      <span>{t("ENTRY","字条")} #{String(sourceIndex.get(activeLabel.id) ?? "").padStart(3,"0")}</span>
+                      <span>{activeLabel.hasString === false ? "LBL" : labelHasExtraValue(activeLabel) ? "WRTS" : "RTS"}</span>
+                      {modifiedIds.has(activeLabel.id) && <span className="accent">{t("Modified","已修改")}</span>}
+                    </div>
+                    <div className="field">
+                      <label htmlFor="label-key">{t("Label identifier","键名标识符")} <span className="mono muted">8-bit</span></label>
+                      <input id="label-key" className="mono" type="text" value={activeLabel.name} onChange={e => handleUpdateActiveLabel({ name:e.target.value })} placeholder="e.g. Name:E1"/>
+                      <p className="caption">{t("Unique lookup key used by game configuration.","游戏配置中用于查找文本的唯一键名。")}</p>
+                    </div>
+                    <div className="field value-field">
+                      <label htmlFor="label-value">{t("Localized text","本地化正文")} <span className="mono muted">{activeLabel.value.length} UTF-16</span></label>
+                      <textarea id="label-value" value={activeLabel.value} onChange={e => handleUpdateActiveLabel({ value:e.target.value })}
+                        placeholder={t("Type translated ingame text description...","在此处输入翻译后要在游戏里显示的文本...")} rows={9}/>
+                      <p className="caption">{t("Unicode text; game-supported line breaks are retained.","支持 Unicode 文本，保留游戏支持的换行。")}</p>
+                    </div>
+                    <div className="field">
+                      <label htmlFor="label-extra">{t("Extra string","附加字符串")} <span className="mono muted">WRTS · 8-bit</span></label>
+                      <input id="label-extra" className="mono" type="text" value={activeLabel.extraValue ?? ""} onChange={e => handleUpdateActiveLabel({ extraValue:e.target.value })}
+                        placeholder={t("e.g. Special trigger metadata","例如特殊触发额外数据")}/>
+                      <p className="caption">{t("Optional auxiliary 8-bit metadata.","选填附加 8 位元数据。")}</p>
+                    </div>
+                  </div>
+                ) : (
+                  <div className="inspector-content empty-list">{t("Select or add a string entry.","选择或新建一个字条。")}</div>
+                )}
+                <section className="meta">
+                  <h2><span className="step">03</span> {t("File metadata","文件元数据")}</h2>
+                  <div className="meta-fields">
+                    <div className="field">
+                      <label htmlFor="language-id">{t("Language ID","语言代码")}</label>
+                      <select id="language-id" value={csfFile.language} onChange={e => handleLanguageChange(Number(e.target.value))}>
+                        {LANGUAGES[csfFile.language] === undefined && <option value={csfFile.language}>{csfFile.language} - {t("Unknown / preserved","未知 / 已保留")}</option>}
+                        {LANGUAGE_LIST.map(lang => <option key={lang.id} value={lang.id}>{lang.id} - {lang.name}</option>)}
+                      </select>
+                    </div>
+                    <div className="field">
+                      <label htmlFor="format-version">{t("Format version","格式版本")}</label>
+                      <input id="format-version" className="mono" type="number" min={0} max={0xFFFFFFFF} step={1} value={csfFile.version} onChange={e => handleVersionChange(e.target.valueAsNumber)}/>
+                    </div>
+                    <div className="field">
+                      <label>{t("Reserved","保留字段")}</label>
+                      <output className="reserved mono">0x{(csfFile.reserved ?? 0).toString(16).padStart(8,"0").toUpperCase()}</output>
+                    </div>
+                  </div>
+                </section>
+                <details className="shortcuts">
+                  <summary>{t("Keyboard shortcuts","快捷键")}</summary>
+                  <div className="shortcut-grid">
+                    <span><kbd>↑</kbd><kbd>↓</kbd>{t("Select entry","切换字条")}</span>
+                    <span><kbd>Tab</kbd>{t("Next field","下一字段")}</span>
+                    <span><kbd>Ctrl / ⌘ + Z</kbd>{t("Undo","撤销")}</span>
+                    <span><kbd>Ctrl / ⌘ + Y</kbd>{t("Redo","重做")}</span>
+                  </div>
+                </details>
+              </aside>
+            </div>
+          </>
+        )}
+      </main>
+      <footer><span>CSF Editor · Lirt1218</span><span>{t("Local processing · No file uploads","本地处理 · 无需上传文件")} · <span className="mono">2026</span></span></footer>
     </div>
   );
 }
