@@ -8,11 +8,14 @@ export interface CsfLabel {
   name: string; // The label key, e.g. "TXT:PLAY"
   value: string; // The translated string value
   extraValue?: string; // Optional extra string (e.g., in Yuri's Revenge)
+  hasExtraValue?: boolean; // Preserve an empty WRTS record (distinct from RTS)
+  hasString?: boolean; // False preserves an empty LBL record without a string pair
 }
 
 export interface CsfFile {
   version: number;
   language: number;
+  reserved?: number; // Preserve opaque header value on round-trip
   labels: CsfLabel[];
 }
 
@@ -94,8 +97,8 @@ class BufferReader {
     return str;
   }
 
-  hasMore(): boolean {
-    return this.offset < this.bytes.length;
+  get remaining(): number {
+    return this.bytes.length - this.offset;
   }
 }
 
@@ -109,6 +112,7 @@ class BufferWriter {
   }
 
   writeUint32(val: number) {
+    assertUint32(val, "CSF integer");
     const buf = new ArrayBuffer(4);
     const view = new DataView(buf);
     view.setUint32(0, val, true); // Little endian
@@ -116,9 +120,10 @@ class BufferWriter {
   }
 
   writeStringASCII(str: string) {
+    assertByteString(str, "CSF label or extra value");
     const bytes = new Uint8Array(str.length);
     for (let i = 0; i < str.length; i++) {
-      bytes[i] = str.charCodeAt(i) & 0xFF;
+      bytes[i] = str.charCodeAt(i);
     }
     this.writeBytes(bytes);
   }
@@ -134,147 +139,157 @@ class BufferWriter {
   }
 }
 
+function assertUint32(value: number, field: string): void {
+  if (!Number.isInteger(value) || value < 0 || value > 0xFFFFFFFF) {
+    throw new Error(`${field} must be an unsigned 32-bit integer`);
+  }
+}
+
+// Preserve raw 8-bit values from legacy files; never silently truncate Unicode.
+function assertByteString(value: string, field: string): void {
+  if (typeof value !== "string" || /[^\u0000-\u00FF]/u.test(value)) {
+    throw new Error(`${field} must contain only 8-bit characters; use Unicode in the main value`);
+  }
+}
+
+export function labelHasExtraValue(label: CsfLabel): boolean {
+  return label.hasExtraValue === true || (typeof label.extraValue === "string" && label.extraValue.length > 0);
+}
+
+function assertLabel(label: CsfLabel): void {
+  if (typeof label.name !== "string" || typeof label.value !== "string") {
+    throw new Error("CSF labels require string names and values");
+  }
+  assertByteString(label.name, `Label name "${label.name}"`);
+  if (label.extraValue !== undefined) assertByteString(label.extraValue, `Extra value for "${label.name}"`);
+  if (label.hasString === false && (label.value !== "" || labelHasExtraValue(label))) {
+    throw new Error(`Label "${label.name}" cannot contain text without a string record`);
+  }
+}
+
 /**
- * Parses an ArrayBuffer containing a CSF file and returns a CsfFile object.
+ * Parses an ArrayBuffer containing a CSF file. Truncated, inconsistent or
+ * unsupported records must fail instead of silently dropping data on export.
  */
 export function parseCsf(buffer: ArrayBuffer): CsfFile {
   const reader = new BufferReader(buffer);
-
-  // 1. Read Header (24 bytes)
   const magic = reader.readStringASCII(4);
-  if (magic !== " FSC") {
-    throw new Error(`Invalid CSF magic identifier. Expected " FSC", got "${magic}"`);
-  }
+  if (magic !== " FSC") throw new Error(`Invalid CSF magic identifier. Expected " FSC", got "${magic}"`);
 
   const version = reader.readUint32();
   const numLabels = reader.readUint32();
   const numStrings = reader.readUint32();
-  const unused = reader.readUint32();
+  const reserved = reader.readUint32();
   const language = reader.readUint32();
 
-  const labels: CsfLabel[] = [];
-
-  // 2. Read Labels
-  for (let i = 0; i < numLabels; i++) {
-    if (!reader.hasMore()) {
-      break; // Safe breakout if truncated
-    }
-
-    const lblMagic = reader.readStringASCII(4);
-    if (lblMagic !== " LBL") {
-      throw new Error(`Invalid label magic at label index ${i}. Expected " LBL", got "${lblMagic}"`);
-    }
-
-    const numStringPairs = reader.readUint32();
-    const nameLength = reader.readUint32();
-    const name = reader.readStringASCII(nameLength);
-
-    let valueStr = "";
-    let extraValueStr = "";
-
-    // Read string pairs for this label (usually 1)
-    for (let j = 0; j < numStringPairs; j++) {
-      if (!reader.hasMore()) break;
-
-      const strMagic = reader.readStringASCII(4);
-      if (strMagic === " RTS") {
-        const valueLength = reader.readUint32(); // number of characters (2 bytes each)
-        const encryptedBytes = reader.readBytes(valueLength * 2);
-
-        // Decrypt (XOR each byte with 0xFF)
-        const decryptedBytes = new Uint8Array(encryptedBytes.length);
-        for (let k = 0; k < encryptedBytes.length; k++) {
-          decryptedBytes[k] = encryptedBytes[k] ^ 0xFF;
-        }
-
-        const decoded = decodeUTF16LE(decryptedBytes);
-        if (j === 0) {
-          valueStr = decoded;
-        }
-      } else if (strMagic === "WRTS") {
-        const valueLength = reader.readUint32();
-        const encryptedBytes = reader.readBytes(valueLength * 2);
-
-        // Decrypt
-        const decryptedBytes = new Uint8Array(encryptedBytes.length);
-        for (let k = 0; k < encryptedBytes.length; k++) {
-          decryptedBytes[k] = encryptedBytes[k] ^ 0xFF;
-        }
-
-        const decoded = decodeUTF16LE(decryptedBytes);
-
-        const extraLength = reader.readUint32();
-        const extraBytes = reader.readStringASCII(extraLength);
-
-        if (j === 0) {
-          valueStr = decoded;
-          extraValueStr = extraBytes;
-        }
-      } else {
-        throw new Error(`Invalid string magic under label "${name}". Expected " RTS" or "WRTS", got "${strMagic}"`);
-      }
-    }
-
-    labels.push({
-      id: `${name}_${i}_${Math.random().toString(36).substring(2, 9)}`,
-      name,
-      value: valueStr,
-      extraValue: extraValueStr
-    });
+  if (numLabels > Math.floor(reader.remaining / 12)) {
+    throw new Error("CSF label count exceeds remaining file size");
   }
 
-  return {
-    version,
-    language,
-    labels
-  };
+  const labels: CsfLabel[] = [];
+  let stringsRead = 0;
+  for (let i = 0; i < numLabels; i++) {
+    const lblMagic = reader.readStringASCII(4);
+    if (lblMagic !== " LBL") throw new Error(`Invalid label magic at label index ${i}: "${lblMagic}"`);
+    const count = reader.readUint32();
+    const nameLength = reader.readUint32();
+    const name = reader.readStringASCII(nameLength);
+    if (count > 1) {
+      throw new Error(`Label "${name}" has ${count} string records; this editor currently supports at most one`);
+    }
+    const label: CsfLabel = { id: `csf_${i}`, name, value: "", extraValue: "" };
+    if (count === 0) {
+      label.hasString = false;
+    } else {
+      stringsRead++;
+      const strMagic = reader.readStringASCII(4);
+      if (strMagic !== " RTS" && strMagic !== "WRTS") {
+        throw new Error(`Invalid string magic under "${name}": "${strMagic}"`);
+      }
+      const valueLength = reader.readUint32();
+      const encryptedBytes = reader.readBytes(valueLength * 2);
+      const decryptedBytes = new Uint8Array(encryptedBytes.length);
+      for (let k = 0; k < encryptedBytes.length; k++) decryptedBytes[k] = encryptedBytes[k] ^ 0xFF;
+      label.value = decodeUTF16LE(decryptedBytes);
+      if (strMagic === "WRTS") {
+        label.extraValue = reader.readStringASCII(reader.readUint32());
+        label.hasExtraValue = true;
+      }
+    }
+    labels.push(label);
+  }
+
+  if (stringsRead !== numStrings) throw new Error(`CSF string count mismatch: header ${numStrings}, parsed ${stringsRead}`);
+  if (reader.remaining !== 0) throw new Error(`Unexpected trailing CSF data (${reader.remaining} bytes)`);
+  return { version, language, reserved, labels };
 }
 
-/**
- * Compiles a CsfFile object to a Uint8Array representing a CSF binary file.
- */
-export function compileCsf(csf: CsfFile): Uint8Array {
-  const writer = new BufferWriter();
+/** Validate imported JSON without coercing malformed data or reusing colliding UI IDs. */
+export function parseCsfJson(input: unknown): CsfFile {
+  if (!input || typeof input !== "object" || Array.isArray(input)) {
+    throw new Error("JSON must be a CSF object with a labels array");
+  }
+  const raw = input as Record<string, unknown>;
+  if (!Array.isArray(raw.labels)) throw new Error("JSON must contain a labels array");
+  const version = (raw.version === undefined ? 3 : raw.version) as number;
+  const language = (raw.language === undefined ? 0 : raw.language) as number;
+  const reserved = (raw.reserved === undefined ? 0 : raw.reserved) as number;
+  assertUint32(version, "Version");
+  assertUint32(language, "Language");
+  assertUint32(reserved, "Reserved header");
+  const labels = raw.labels.map((item: unknown, i: number): CsfLabel => {
+    if (!item || typeof item !== "object" || Array.isArray(item)) throw new Error(`Invalid JSON label #${i + 1}`);
+    const entry = item as Record<string, unknown>;
+    if (typeof entry.name !== "string" || typeof entry.value !== "string" ||
+        (entry.extraValue !== undefined && typeof entry.extraValue !== "string") ||
+        (entry.hasExtraValue !== undefined && typeof entry.hasExtraValue !== "boolean") ||
+        (entry.hasString !== undefined && typeof entry.hasString !== "boolean")) {
+      throw new Error(`Invalid JSON fields in label #${i + 1}`);
+    }
+    const label: CsfLabel = { id: `json_${i}`, name: entry.name, value: entry.value };
+    if (entry.extraValue !== undefined) label.extraValue = entry.extraValue as string;
+    if (entry.hasExtraValue !== undefined) label.hasExtraValue = entry.hasExtraValue as boolean;
+    if (entry.hasString !== undefined) label.hasString = entry.hasString as boolean;
+    assertLabel(label);
+    return label;
+  });
+  return { version, language, reserved, labels };
+}
 
-  // 1. Write Header
+/** Compile a validated CSF document; preserve reserved, zero-pair and WRTS records. */
+export function compileCsf(csf: CsfFile): Uint8Array {
+  assertUint32(csf.version, "Version");
+  assertUint32(csf.language, "Language");
+  assertUint32(csf.reserved ?? 0, "Reserved header");
+  for (const label of csf.labels) assertLabel(label);
+
+  const writer = new BufferWriter();
   writer.writeStringASCII(" FSC");
   writer.writeUint32(csf.version);
   writer.writeUint32(csf.labels.length);
-  writer.writeUint32(csf.labels.length); // Total string pairs is equal to number of labels
-  writer.writeUint32(0); // Unused / Reserved
+  writer.writeUint32(csf.labels.filter(label => label.hasString !== false).length);
+  writer.writeUint32(csf.reserved ?? 0);
   writer.writeUint32(csf.language);
 
-  // 2. Write Labels
   for (const label of csf.labels) {
     writer.writeStringASCII(" LBL");
-    writer.writeUint32(1); // One string pair
-
+    writer.writeUint32(label.hasString === false ? 0 : 1);
     writer.writeUint32(label.name.length);
     writer.writeStringASCII(label.name);
+    if (label.hasString === false) continue;
 
-    const hasExtra = typeof label.extraValue === "string" && label.extraValue.trim().length > 0;
+    const hasExtra = labelHasExtraValue(label);
     const utf16Bytes = encodeUTF16LE(label.value);
+    for (let i = 0; i < utf16Bytes.length; i++) utf16Bytes[i] ^= 0xFF;
 
-    // Encrypt by inverting bits
-    const encryptedBytes = new Uint8Array(utf16Bytes.length);
-    for (let i = 0; i < utf16Bytes.length; i++) {
-      encryptedBytes[i] = utf16Bytes[i] ^ 0xFF;
-    }
-
+    writer.writeStringASCII(hasExtra ? "WRTS" : " RTS");
+    writer.writeUint32(label.value.length);
+    writer.writeBytes(utf16Bytes);
     if (hasExtra) {
-      writer.writeStringASCII("WRTS");
-      writer.writeUint32(label.value.length);
-      writer.writeBytes(encryptedBytes);
-
-      const extra = label.extraValue || "";
+      const extra = label.extraValue ?? "";
       writer.writeUint32(extra.length);
       writer.writeStringASCII(extra);
-    } else {
-      writer.writeStringASCII(" RTS");
-      writer.writeUint32(label.value.length);
-      writer.writeBytes(encryptedBytes);
     }
   }
-
   return writer.toUint8Array();
 }

@@ -21,7 +21,9 @@ import {
 } from "lucide-react";
 import { motion, AnimatePresence } from "motion/react";
 import { 
-  parseCsf, 
+  parseCsf,
+  parseCsfJson,
+  labelHasExtraValue,
   compileCsf, 
   LANGUAGE_LIST, 
   LANGUAGES,
@@ -69,12 +71,24 @@ export default function App() {
   const pageSize = 30; // Highly efficient render budget
 
   // Modification logs
-  const [modifiedIds, setModifiedIds] = useState<Set<string>>(new Set());
+  const [baseline, setBaseline] = useState<CsfFile | null>(null);
   const [newLabelCounter, setNewLabelCounter] = useState<number>(1);
 
   // Undo / Redo history stack
-  const [history, setHistory] = useState<CsfLabel[][]>([]);
+  const [history, setHistory] = useState<CsfFile[]>([]);
   const [historyIndex, setHistoryIndex] = useState<number>(-1);
+
+  // Calculate changes from the original document, not the bounded undo stack.
+  const modifiedIds = useMemo(() => {
+    const original = new Map<string, CsfLabel>((baseline?.labels ?? []).map(label => [label.id, label] as const));
+    return new Set((csfFile?.labels ?? []).filter(label => {
+      const old = original.get(label.id);
+      return !old || old.name !== label.name || old.value !== label.value ||
+        (old.extraValue ?? "") !== (label.extraValue ?? "") ||
+        (old.hasString !== false) !== (label.hasString !== false) ||
+        labelHasExtraValue(old) !== labelHasExtraValue(label);
+    }).map(label => label.id));
+  }, [baseline, csfFile]);
 
   // Success / Error alerts
   const [notification, setNotification] = useState<{ type: "success" | "error" | "info"; text: string } | null>(null);
@@ -142,13 +156,16 @@ export default function App() {
     setCsfFile(file);
     setFileName(name);
     setSelectedLabelId(file.labels.length > 0 ? file.labels[0].id : null);
-    setModifiedIds(new Set());
+    setBaseline(file);
+    setNewLabelCounter(1);
+    setFilterHasExtra(false);
+    setFilterModifiedOnly(false);
     setSearchQuery("");
     setCurrentPage(1);
     setExpandedCategories({});
     
     // Reset history stack
-    setHistory([JSON.parse(JSON.stringify(file.labels))]);
+    setHistory([file]);
     setHistoryIndex(0);
     triggerNotification("success", t(`Successfully loaded file: ${name} with ${file.labels.length} strings`, `成功载入文件：${name}，共 ${file.labels.length} 条字条`));
   };
@@ -189,25 +206,7 @@ export default function App() {
         loadFileState(parsed, file.name);
       } else if (extension === ".json") {
         const text = await file.text();
-        const parsedJson = JSON.parse(text);
-        
-        // Validate JSON structure loosely
-        if (parsedJson && Array.isArray(parsedJson.labels)) {
-          const labels: CsfLabel[] = parsedJson.labels.map((item: any, idx: number) => ({
-            id: item.id || `lbl_${idx}_${Date.now()}`,
-            name: String(item.name || `TXT:UNKNOWN_${idx}`),
-            value: String(item.value || ""),
-            extraValue: String(item.extraValue || "")
-          }));
-          
-          loadFileState({
-            version: typeof parsedJson.version === "number" ? parsedJson.version : 3,
-            language: typeof parsedJson.language === "number" ? parsedJson.language : 0,
-            labels
-          }, file.name);
-        } else {
-          throw new Error(t("JSON must contain a top-level 'labels' array of objects.", "JSON 文件必须包含顶层 'labels' 标签数组。"));
-        }
+        loadFileState(parseCsfJson(JSON.parse(text)), file.name);
       } else {
         throw new Error(t("Unsupported file format. Please upload a .csf or .json file.", "不支持的文件格式。请上传 .csf 或 .json 文件。"));
       }
@@ -221,103 +220,74 @@ export default function App() {
     }
   };
 
-  // Commit current labels list to history stack for Undo/Redo
-  const commitToHistory = (newLabels: CsfLabel[]) => {
-    const nextHistory = history.slice(0, historyIndex + 1);
-    nextHistory.push(JSON.parse(JSON.stringify(newLabels)));
-    
-    // Limit stack size to 50 items
-    if (nextHistory.length > 50) {
-      nextHistory.shift();
-    }
-    
+  // Each snapshot is an immutable document, including header metadata.
+  // Labels are replaced rather than mutated, so unchanged labels are shared.
+  const commitToHistory = (nextFile: CsfFile) => {
+    const nextHistory = [...history.slice(0, historyIndex + 1), nextFile].slice(-50);
     setHistory(nextHistory);
     setHistoryIndex(nextHistory.length - 1);
+    setCsfFile(nextFile);
   };
 
-  // Undo trigger
+  const restoreHistory = (index: number) => {
+    const file = history[index];
+    if (!file) return;
+    setHistoryIndex(index);
+    setCsfFile(file);
+    setSelectedLabelId(id => file.labels.some(label => label.id === id) ? id : file.labels[0]?.id ?? null);
+  };
+
   const handleUndo = () => {
-    if (historyIndex > 0 && csfFile) {
-      const prevIndex = historyIndex - 1;
-      const prevLabels = history[prevIndex];
-      setHistoryIndex(prevIndex);
-      setCsfFile({
-        ...csfFile,
-        labels: JSON.parse(JSON.stringify(prevLabels))
-      });
+    if (historyIndex > 0) {
+      restoreHistory(historyIndex - 1);
       triggerNotification("info", t("Undo action applied", "撤销操作已应用"));
     }
   };
 
-  // Redo trigger
   const handleRedo = () => {
-    if (historyIndex < history.length - 1 && csfFile) {
-      const nextIndex = historyIndex + 1;
-      const nextLabels = history[nextIndex];
-      setHistoryIndex(nextIndex);
-      setCsfFile({
-        ...csfFile,
-        labels: JSON.parse(JSON.stringify(nextLabels))
-      });
+    if (historyIndex < history.length - 1) {
+      restoreHistory(historyIndex + 1);
       triggerNotification("info", t("Redo action applied", "重做操作已应用"));
     }
   };
 
-  // Helper: edit a property of the active label in real-time
   const handleUpdateActiveLabel = (updatedFields: Partial<Omit<CsfLabel, "id">>) => {
     if (!csfFile || !selectedLabelId) return;
-
-    let targetUpdated = false;
-    const nextLabels = csfFile.labels.map(lbl => {
-      if (lbl.id === selectedLabelId) {
-        targetUpdated = true;
-        // Check if actually modified compared to original stack baseline
-        const originalLabels = history[0] || [];
-        const originalMatch = originalLabels.find(orig => orig.name === lbl.name || orig.id === lbl.id);
-        
-        const hasChanges = 
-          (updatedFields.name !== undefined && updatedFields.name !== originalMatch?.name) ||
-          (updatedFields.value !== undefined && updatedFields.value !== originalMatch?.value) ||
-          (updatedFields.extraValue !== undefined && updatedFields.extraValue !== originalMatch?.extraValue);
-
-        if (hasChanges) {
-          modifiedIds.add(selectedLabelId);
-        }
-
-        return {
-          ...lbl,
-          ...updatedFields
-        };
-      }
-      return lbl;
-    });
-
-    if (targetUpdated) {
-      setCsfFile({
-        ...csfFile,
-        labels: nextLabels
-      });
-      // Update history in background
-      commitToHistory(nextLabels);
+    const current = csfFile.labels.find(label => label.id === selectedLabelId);
+    if (!current) return;
+    const updated = { ...current, ...updatedFields };
+    if (updatedFields.value !== undefined || updatedFields.extraValue !== undefined) {
+      if (updated.value !== "" || (updated.extraValue ?? "") !== "") updated.hasString = true;
     }
+    if (updatedFields.extraValue !== undefined) updated.hasExtraValue = updatedFields.extraValue.length > 0;
+    if (JSON.stringify(current) === JSON.stringify(updated)) return;
+    commitToHistory({
+      ...csfFile,
+      labels: csfFile.labels.map(label => label.id === selectedLabelId ? updated : label)
+    });
   };
 
   // Handle language change
   const handleLanguageChange = (langId: number) => {
-    if (!csfFile) return;
+    if (!csfFile || langId === csfFile.language || !Number.isInteger(langId) || langId < 0 || langId > 0xFFFFFFFF) return;
     const nextFile = { ...csfFile, language: langId };
-    setCsfFile(nextFile);
-    commitToHistory(nextFile.labels);
+    commitToHistory(nextFile);
     triggerNotification("success", t(`Language set to ${LANGUAGES[langId] || "Unknown"}`, `语言标识已变更为 ${LANGUAGES[langId] || "未知"}`));
   };
 
   // Handle version change
   const handleVersionChange = (version: number) => {
-    if (!csfFile) return;
+    if (!csfFile || version === csfFile.version || !Number.isInteger(version) || version < 0 || version > 0xFFFFFFFF) return;
     const nextFile = { ...csfFile, version };
-    setCsfFile(nextFile);
-    commitToHistory(nextFile.labels);
+    commitToHistory(nextFile);
     triggerNotification("success", t(`Version code updated to ${version}`, `版本号已变更为 ${version}`));
+  };
+
+  const uniqueName = (base: string) => {
+    const names = new Set((csfFile?.labels ?? []).map(label => label.name.toLowerCase()));
+    let name = base;
+    for (let count = 2; names.has(name.toLowerCase()); count++) name = base + "_" + count;
+    return name;
   };
 
   // Add a brand new string label
@@ -329,26 +299,22 @@ export default function App() {
 
     const newLabel: CsfLabel = {
       id: `new_lbl_${Date.now()}_${count}`,
-      name: `TXT:NEW_LABEL_${count}`,
+      name: uniqueName(`TXT:NEW_LABEL_${count}`),
       value: "New translation string description",
       extraValue: ""
     };
 
     const nextLabels = [newLabel, ...csfFile.labels];
-    setCsfFile({
-      ...csfFile,
-      labels: nextLabels
-    });
+
     
     // Select the new label immediately
     setSelectedLabelId(newLabel.id);
-    modifiedIds.add(newLabel.id);
-    setModifiedIds(new Set(modifiedIds));
+
     
     // Reset page to 1 so the user can see it instantly
     setCurrentPage(1);
     
-    commitToHistory(nextLabels);
+    commitToHistory({ ...csfFile, labels: nextLabels });
     triggerNotification("success", t(`Added new label ${newLabel.name}`, `已新增字符串 ${newLabel.name}`));
   };
 
@@ -360,10 +326,9 @@ export default function App() {
     setNewLabelCounter(count + 1);
 
     const dupLabel: CsfLabel = {
+      ...target,
       id: `dup_lbl_${Date.now()}_${count}`,
-      name: `${target.name}_COPY`,
-      value: target.value,
-      extraValue: target.extraValue || ""
+      name: uniqueName(`${target.name}_COPY`)
     };
 
     const targetIndex = csfFile.labels.findIndex(lbl => lbl.id === target.id);
@@ -376,16 +341,10 @@ export default function App() {
       nextLabels.unshift(dupLabel);
     }
 
-    setCsfFile({
-      ...csfFile,
-      labels: nextLabels
-    });
 
     setSelectedLabelId(dupLabel.id);
-    modifiedIds.add(dupLabel.id);
-    setModifiedIds(new Set(modifiedIds));
 
-    commitToHistory(nextLabels);
+    commitToHistory({ ...csfFile, labels: nextLabels });
     triggerNotification("success", t(`Duplicated label as ${dupLabel.name}`, `已克隆复制字条为 ${dupLabel.name}`));
   };
 
@@ -396,10 +355,6 @@ export default function App() {
     const targetIndex = csfFile.labels.findIndex(lbl => lbl.id === labelId);
     const nextLabels = csfFile.labels.filter(lbl => lbl.id !== labelId);
     
-    setCsfFile({
-      ...csfFile,
-      labels: nextLabels
-    });
 
     // Auto-select another label nearby if deleted active one
     if (selectedLabelId === labelId) {
@@ -411,10 +366,8 @@ export default function App() {
       }
     }
 
-    modifiedIds.delete(labelId);
-    setModifiedIds(new Set(modifiedIds));
 
-    commitToHistory(nextLabels);
+    commitToHistory({ ...csfFile, labels: nextLabels });
     triggerNotification("info", t(`Removed label ${labelName}`, `已移除字条 ${labelName}`));
   };
 
@@ -445,7 +398,8 @@ export default function App() {
       document.body.appendChild(link);
       link.click();
       document.body.removeChild(link);
-      URL.revokeObjectURL(url);
+      // Allow the browser to begin consuming the Blob before releasing the URL.
+      window.setTimeout(() => URL.revokeObjectURL(url), 30_000);
       
       triggerNotification("success", t(`Successfully exported binary CSF file: ${outName}`, `成功编译并导出二进制 CSF 文件：${outName}`));
     } catch (err: any) {
@@ -478,7 +432,8 @@ export default function App() {
       document.body.appendChild(link);
       link.click();
       document.body.removeChild(link);
-      URL.revokeObjectURL(url);
+      // Allow the browser to begin consuming the Blob before releasing the URL.
+      window.setTimeout(() => URL.revokeObjectURL(url), 30_000);
 
       triggerNotification("success", t(`Successfully exported JSON file: ${outName}`, `成功导出 JSON 备份文件：${outName}`));
     } catch (err: any) {
@@ -499,7 +454,7 @@ export default function App() {
         setCsfFile(null);
         setFileName("");
         setSelectedLabelId(null);
-        setModifiedIds(new Set());
+        setBaseline(null);
         setHistory([]);
         setHistoryIndex(-1);
         setSearchQuery("");
@@ -537,7 +492,7 @@ export default function App() {
       }
 
       // 2. Extra values filter
-      const extraMatch = !filterHasExtra || (!!label.extraValue && label.extraValue.trim().length > 0);
+      const extraMatch = !filterHasExtra || labelHasExtraValue(label);
 
       // 3. Modified only filter
       const modifiedMatch = !filterModifiedOnly || modifiedIds.has(label.id);
@@ -560,7 +515,7 @@ export default function App() {
 
   // Group filtered strings by parsed categories
   const labelsByCategory = useMemo(() => {
-    const groups: Record<string, CsfLabel[]> = {};
+    const groups: Record<string, CsfLabel[]> = Object.create(null);
     filteredLabels.forEach(lbl => {
       const cat = getLabelCategory(lbl.name);
       if (!groups[cat]) {
@@ -613,6 +568,10 @@ export default function App() {
   // Computed Pagination list
   const totalPages = Math.max(1, Math.ceil(filteredLabels.length / pageSize));
   
+  useEffect(() => {
+    setCurrentPage(page => Math.min(page, totalPages));
+  }, [totalPages]);
+
   const paginatedLabels = useMemo(() => {
     const startIndex = (currentPage - 1) * pageSize;
     return filteredLabels.slice(startIndex, startIndex + pageSize);
@@ -628,6 +587,15 @@ export default function App() {
   // Keyboard controls for walking through strings (ArrowUp/ArrowDown to change active label!)
   useEffect(() => {
     const handleKeyDown = (e: KeyboardEvent) => {
+      if (csfFile && (e.ctrlKey || e.metaKey) && !e.altKey) {
+        const key = e.key.toLowerCase();
+        if (key === "z" || key === "y") {
+          e.preventDefault();
+          if (key === "y" || e.shiftKey) handleRedo();
+          else handleUndo();
+          return;
+        }
+      }
       if (!csfFile || filteredLabels.length === 0 || !selectedLabelId) return;
 
       // Do not navigate with arrows if typing in a text editing area
@@ -666,7 +634,7 @@ export default function App() {
     return () => {
       window.removeEventListener("keydown", handleKeyDown);
     };
-  }, [csfFile, filteredLabels, selectedLabelId, currentPage]);
+  }, [csfFile, filteredLabels, selectedLabelId, currentPage, history, historyIndex, uiLang]);
 
   // Highlight matches text helper
   const renderHighlightedText = (text: string, query: string) => {
@@ -1107,7 +1075,7 @@ export default function App() {
                               </span>
                               
                               <div className="flex items-center gap-1.5">
-                                {lbl.extraValue && (
+                                {labelHasExtraValue(lbl) && (
                                   <span className="text-[9px] bg-slate-100 text-slate-600 px-1 py-0.5 rounded font-mono font-medium scale-90 shrink-0">
                                     YR
                                   </span>
@@ -1215,7 +1183,7 @@ export default function App() {
                                         </span>
                                         
                                         <div className="flex items-center gap-1.5">
-                                          {lbl.extraValue && (
+                                          {labelHasExtraValue(lbl) && (
                                             <span className="text-[9px] bg-slate-100 text-slate-600 px-1 py-0.5 rounded font-mono font-medium scale-90 shrink-0">
                                               YR
                                             </span>
@@ -1449,6 +1417,9 @@ export default function App() {
                           onChange={(e) => handleLanguageChange(parseInt(e.target.value))}
                           className="w-full bg-white border border-slate-200 rounded-md py-1 px-2 focus:outline-none focus:border-amber-500"
                         >
+                          {LANGUAGES[csfFile.language] === undefined && (
+                            <option value={csfFile.language}>{csfFile.language} - {t("Unknown / preserved", "未知 / 已保留")}</option>
+                          )}
                           {LANGUAGE_LIST.map((lang) => (
                             <option key={lang.id} value={lang.id}>
                               {lang.id} - {lang.name}
@@ -1465,7 +1436,10 @@ export default function App() {
                         <input
                           type="number"
                           value={csfFile.version}
-                          onChange={(e) => handleVersionChange(parseInt(e.target.value) || 3)}
+                          min={0}
+                          max={0xFFFFFFFF}
+                          step={1}
+                          onChange={(e) => handleVersionChange(e.target.valueAsNumber)}
                           className="w-full bg-white border border-slate-200 rounded-md py-1 px-2 focus:outline-none focus:border-amber-500 font-mono"
                         />
                       </div>
